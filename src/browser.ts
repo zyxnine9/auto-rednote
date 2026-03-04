@@ -509,7 +509,7 @@ async function findElementByRef(ref: string): Promise<any> {
 // 高级封装
 // ============================================================================
 
-export async function evaluate(targetId: string, fn: string, _profile?: string): Promise<unknown> {
+export async function evaluate(targetId: string, fn: string): Promise<unknown> {
   const page = await getPageById(targetId);
   return page.evaluate(`(${fn})()`);
 }

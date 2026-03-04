@@ -27,14 +27,13 @@ export async function checkLoginStatus(profile?: string): Promise<{
       try {
         const state = window.__INITIAL_STATE__;
         if (!state?.user) return null;
-        if (state.user.loggedIn === true) return true;
-        if (state.user.loggedIn === false) return false;
+        if (state.user.loggedIn.value === true) return true;
+        if (state.user.loggedIn.value === false) return false;
         const userInfo = state.user.userInfo;
         const u = userInfo?._value ?? userInfo?.value ?? userInfo;
         return !!(u?.userId || u?.user_id);
       } catch { return null; }
-    }`,
-    profile,
+    }`
   );
 
   if (stateCheck === true) {
