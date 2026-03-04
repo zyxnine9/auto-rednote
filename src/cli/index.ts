@@ -5,7 +5,6 @@
  */
 
 import { Command } from "commander";
-import terminalImage from "terminal-image";
 import {
   listFeeds,
   searchFeeds,
@@ -68,55 +67,11 @@ function createProgram() {
 
   program
     .command("qrcode")
-    .description("获取登录二维码并等待登录")
-    .option("-t, --timeout <seconds>", "超时时间（秒）", "120")
-    .action(async (opts) => {
+    .description("获取登录二维码")
+    .action(async () => {
       try {
-        const timeout = parseInt(opts.timeout) * 1000;
-        const startTime = Date.now();
-
-        // 获取二维码
         const result = await getLoginQrcode();
-
-        // 如果已登录，直接返回
-        if (result.alreadyLoggedIn) {
-          console.log("已登录！");
-          return;
-        }
-
-        // 显示二维码图片
-        if (result.qrcodeUrl) {
-          try {
-            // 从 data:image/png;base64,xxx 中提取 base64 内容
-            const base64Data = result.qrcodeUrl.replace(/^data:image\/png;base64,/, "");
-            const imageBuffer = Buffer.from(base64Data, "base64");
-            const image = await terminalImage.buffer(imageBuffer, { width: 20, height: 20 });
-            console.log(image);
-          } catch {
-            console.log("无法显示图片，请使用手机扫码登录");
-          }
-        }
-
-        console.log("\n请使用小红书扫码登录...");
-        console.log(`超时时间: ${opts.timeout} 秒\n`);
-
-        // 轮询检查登录状态
-        while (Date.now() - startTime < timeout) {
-          await new Promise((resolve) => setTimeout(resolve, 3000)); // 每 3 秒检查一次
-
-          const loginStatus = await checkLoginStatus();
-          if (loginStatus.loggedIn) {
-            console.log("\n✅ 登录成功！");
-            return;
-          }
-
-          // 显示剩余时间
-          const remaining = Math.ceil((timeout - (Date.now() - startTime)) / 1000);
-          process.stdout.write(`\r等待登录中... 剩余 ${remaining} 秒   `);
-        }
-
-        console.log("\n\n❌ 登录超时");
-        process.exit(1);
+        console.log(JSON.stringify(result, null, 2));
       } catch (error) {
         console.error("Error:", error);
         process.exit(1);
