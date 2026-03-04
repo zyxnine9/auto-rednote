@@ -129,11 +129,30 @@ export async function getLoginQrcode(profile?: string): Promise<{
   );
 
   if (typeof qrcodeSrc === "string" && qrcodeSrc) {
-    return {
+    // 先返回二维码结果
+    const qrcodeResult = {
       qrcodeUrl: qrcodeSrc,
       alreadyLoggedIn: false,
       message: "请使用小红书 App 扫描二维码登录",
     };
+    console.log(JSON.stringify(qrcodeResult, null, 2));
+
+    // 然后开始轮询等待登录
+    console.log("等待扫码登录...(60秒超时)");
+
+    const loggedIn = await waitForLogin(targetId, profile, 60000);
+
+    if (loggedIn) {
+      return {
+        ...qrcodeResult,
+        message: "登录成功！",
+      };
+    } else {
+      return {
+        ...qrcodeResult,
+        message: "扫码超时，请重试",
+      };
+    }
   }
 
   return {
@@ -141,6 +160,43 @@ export async function getLoginQrcode(profile?: string): Promise<{
     alreadyLoggedIn: false,
     message: "未能获取二维码，请手动打开小红书网页登录",
   };
+}
+
+// ============================================================================
+// 等待扫码登录
+// ============================================================================
+
+async function waitForLogin(
+  targetId: string,
+  profile: string | undefined,
+  timeoutMs: number = 60000
+): Promise<boolean> {
+  const startTime = Date.now();
+
+  while (Date.now() - startTime < timeoutMs) {
+    const stateCheck = await evaluate(
+      targetId,
+      `() => {
+        try {
+          const state = window.__INITIAL_STATE__;
+          if (!state?.user) return null;
+          if (state.user.loggedIn.value === true) return true;
+          if (state.user.loggedIn.value === false) return false;
+          const userInfo = state.user.userInfo;
+          const u = userInfo?._value ?? userInfo?.value ?? userInfo;
+          return !!(u?.userId || u?.user_id);
+        } catch { return null; }
+      }`
+    );
+
+    if (stateCheck === true) {
+      return true;
+    }
+
+    await sleep(2000); // 每 2 秒检查一次
+  }
+
+  return false;
 }
 
 // ============================================================================
