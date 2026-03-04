@@ -1,218 +1,536 @@
 /**
- * browser.ts - 封装对 openclaw browser control 的调用
+ * browser.ts - 使用 Playwright 控制浏览器
  *
- * 直接通过原生 fetch() 调用 Gateway 的浏览器控制 HTTP 服务，
- * 使用 process.env.OPENCLAW_GATEWAY_TOKEN 进行认证。
- *
- * 完全不依赖 jiti 动态导入 openclaw 内部模块，
- * 从根本上避免模块实例隔离导致的 Playwright 连接冲突。
- *
- * 默认使用 "openclaw" profile（openclaw 管理的隔离浏览器）。
+ * 替代原有的 OpenClaw Gateway HTTP API 调用，
+ * 直接使用 Playwright API 控制 Chromium 浏览器。
  */
 
-// ============================================================================
-// 配置
-// ============================================================================
+import { chromium, type Browser, type Page, type BrowserContext, type BrowserContext as PersistentContext } from "playwright";
+import * as fs from "fs/promises";
+import * as path from "path";
+import { homedir } from "os";
+import { getBrowserConfig, getUserDataDir, isHeadless } from "./config.js";
 
 const XHS_HOME = "https://www.xiaohongshu.com";
-const DEFAULT_PROFILE = "openclaw";
-
-const GATEWAY_PORT = Number(process.env.OPENCLAW_GATEWAY_PORT) || 18789;
-const BROWSER_CONTROL_PORT = GATEWAY_PORT + 2;
-const BROWSER_BASE_URL = `http://127.0.0.1:${BROWSER_CONTROL_PORT}`;
 
 // ============================================================================
-// HTTP 底层
+// 默认路径
 // ============================================================================
 
-function getAuthToken(): string | undefined {
-  return process.env.OPENCLAW_GATEWAY_TOKEN?.trim() || undefined;
+const DEFAULT_DATA_DIR = path.join(homedir(), ".auto-rednote", "browser-data");
+const DEFAULT_COOKIES_PATH = path.join(homedir(), ".auto-rednote", "cookies.json");
+const DEFAULT_STATE_PATH = path.join(homedir(), ".auto-rednote", "storage-state.json");
+
+export function getDefaultDataDir(): string {
+  return DEFAULT_DATA_DIR;
 }
 
-function buildHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...extra };
-  const token = getAuthToken();
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+export function getDefaultCookiePath(): string {
+  return DEFAULT_COOKIES_PATH;
+}
+
+export function getDefaultStatePath(): string {
+  return DEFAULT_STATE_PATH;
+}
+
+// ============================================================================
+// 全局浏览器实例（单例模式）
+// ============================================================================
+
+let _browser: Browser | null = null;
+let _context: BrowserContext | null = null;
+let _page: Page | null = null;
+
+export interface BrowserOptions {
+  headless?: boolean;
+  userDataDir?: string;
+  viewport?: { width: number; height: number };
+  persistCookies?: boolean;
+}
+
+const DEFAULT_VIEWPORT = { width: 1280, height: 900 };
+
+// ============================================================================
+// 浏览器初始化
+// ============================================================================
+
+// 持久化上下文（当使用 userDataDir 时）
+let _persistentContext: BrowserContext | null = null;
+
+export async function createBrowser(options?: BrowserOptions): Promise<Browser> {
+  if (_browser && _browser.isConnected()) {
+    return _browser;
   }
-  return headers;
-}
 
-function profileQuery(profile?: string): string {
-  const p = profile ?? DEFAULT_PROFILE;
-  return `?profile=${encodeURIComponent(p)}`;
-}
+  // 合并配置：从 config.json 和 options 中获取配置
+  // options 优先级最高
+  const config = await getBrowserConfig();
+  const userDataDir = options?.userDataDir ?? config.userDataDir;
+  const headless = options?.headless ?? config.headless ?? (await isHeadless());
 
-async function browserFetch<T>(
-  path: string,
-  opts?: { method?: string; body?: unknown; timeoutMs?: number },
-): Promise<T> {
-  const timeoutMs = opts?.timeoutMs ?? 20000;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs);
+  const launchOptions: any = {
+    headless,
+    args: ["--disable-blink-features=AutomationControlled"],
+  };
 
-  try {
-    const init: RequestInit = {
-      method: opts?.method ?? "GET",
-      signal: ctrl.signal,
-      headers: buildHeaders(
-        opts?.body !== undefined ? { "Content-Type": "application/json" } : undefined,
-      ),
-    };
-    if (opts?.body !== undefined) {
-      init.body = JSON.stringify(opts.body);
-    }
-
-    const res = await fetch(`${BROWSER_BASE_URL}${path}`, init);
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new Error(text || `HTTP ${res.status}`);
-    }
-    return (await res.json()) as T;
-  } finally {
-    clearTimeout(timer);
+  // 如果指定了 userDataDir，使用 launchPersistentContext
+  // 这样可以保持 cookies、localStorage、sessionStorage 等状态
+  if (userDataDir) {
+    _persistentContext = await chromium.launchPersistentContext(userDataDir, launchOptions);
+    // 从持久化上下文获取关联的浏览器
+    _browser = _persistentContext.browser();
+  } else {
+    _browser = await chromium.launch(launchOptions);
   }
+
+  return _browser;
+}
+
+export async function createContext(options?: BrowserOptions): Promise<BrowserContext> {
+  const config = await getBrowserConfig();
+  const userDataDir = options?.userDataDir ?? config.userDataDir;
+
+  // 如果使用持久化上下文，直接返回
+  if (userDataDir && _persistentContext) {
+    return _persistentContext;
+  }
+
+  // 如果已经有上下文，直接返回
+  if (_context) {
+    return _context;
+  }
+
+  const browser = await createBrowser(options);
+  _context = await browser.newContext({
+    viewport: options?.viewport ?? DEFAULT_VIEWPORT,
+  });
+
+  return _context;
+}
+
+export async function getPage(): Promise<Page> {
+  const context = await createContext();
+
+  if (!_page || !_page.isClosed()) {
+    _page = await context.newPage();
+  }
+
+  return _page;
+}
+
+export async function closeBrowser(): Promise<void> {
+  if (_page) {
+    await _page.close().catch(() => {});
+    _page = null;
+  }
+  if (_context) {
+    await _context.close().catch(() => {});
+    _context = null;
+  }
+  if (_browser) {
+    await _browser.close().catch(() => {});
+    _browser = null;
+  }
+}
+
+// ============================================================================
+// Cookie 和存储状态管理
+// ============================================================================
+
+/**
+ * 导出 cookies 到文件
+ */
+export async function exportCookies(customPath?: string): Promise<string> {
+  const context = await createContext();
+  const cookies = await context.cookies();
+  const cookiePath = customPath ?? getDefaultCookiePath();
+
+  // 确保目录存在
+  await fs.mkdir(path.dirname(cookiePath), { recursive: true });
+  await fs.writeFile(cookiePath, JSON.stringify(cookies, null, 2));
+
+  return cookiePath;
+}
+
+/**
+ * 从文件导入 cookies
+ */
+export async function importCookies(customPath?: string): Promise<void> {
+  const context = await createContext();
+  const cookiePath = customPath ?? getDefaultCookiePath();
+
+  const content = await fs.readFile(cookiePath, "utf-8");
+  const cookies = JSON.parse(content);
+  await context.addCookies(cookies);
+}
+
+/**
+ * 导出完整的存储状态（cookies + localStorage + sessionStorage）
+ */
+export async function exportStorageState(customPath?: string): Promise<string> {
+  const context = await createContext();
+  const statePath = customPath ?? getDefaultStatePath();
+
+  // 确保目录存在
+  await fs.mkdir(path.dirname(statePath), { recursive: true });
+
+  const storageState = await context.storageState();
+  await fs.writeFile(statePath, JSON.stringify(storageState));
+
+  return statePath;
+}
+
+/**
+ * 从文件导入存储状态
+ */
+export async function importStorageState(customPath?: string): Promise<void> {
+  const browser = await createBrowser();
+  const statePath = customPath ?? getDefaultStatePath();
+
+  // 关闭现有上下文
+  if (_context) {
+    await _context.close().catch(() => {});
+    _context = null;
+  }
+
+  // 使用 storageState 创建新上下文
+  _context = await browser.newContext({
+    viewport: DEFAULT_VIEWPORT,
+    storageState: statePath,
+  });
+}
+
+/**
+ * 获取当前登录状态
+ */
+export async function isLoggedIn(): Promise<boolean> {
+  const context = await createContext();
+  const cookies = await context.cookies();
+
+  // 检查是否有小红书的登录 cookie
+  const xhsCookies = cookies.filter(
+    (c) => c.domain.includes("xiaohongshu.com") || c.domain.includes("xhs.cn")
+  );
+
+  return xhsCookies.length > 0;
 }
 
 // ============================================================================
 // 标签页管理
 // ============================================================================
 
-export async function getTabs(
-  profile?: string,
-): Promise<Array<{ targetId: string; url: string; title?: string; type?: string }>> {
-  const res = await browserFetch<{ tabs: Array<{ targetId: string; url: string; title?: string; type?: string }> }>(
-    `/tabs${profileQuery(profile)}`,
-    { timeoutMs: 3000 },
+export async function getTabs(_profile?: string): Promise<Array<{ targetId: string; url: string; title?: string }>> {
+  const context = await createContext();
+  const pages = context.pages();
+
+  const tabs = await Promise.all(
+    pages.map(async (p, i) => ({
+      targetId: String(i),
+      url: p.url(),
+      title: await p.title(),
+    }))
   );
-  return res.tabs;
+  return tabs;
 }
 
-export async function openTab(
-  url: string,
-  profile?: string,
-): Promise<{ targetId: string; url: string }> {
-  return browserFetch(`/tabs/open${profileQuery(profile)}`, {
-    method: "POST",
-    body: { url },
-    timeoutMs: 15000,
-  });
+export async function openTab(url: string, _profile?: string): Promise<{ targetId: string; url: string }> {
+  const context = await createContext();
+  const page = await context.newPage();
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+
+  const pages = context.pages();
+  const targetId = String(pages.indexOf(page));
+
+  return { targetId, url: page.url() };
 }
 
-export async function closeTab(targetId: string, profile?: string): Promise<void> {
-  await browserFetch(`/tabs/${encodeURIComponent(targetId)}${profileQuery(profile)}`, {
-    method: "DELETE",
-    timeoutMs: 5000,
-  });
+export async function closeTab(targetId: string, _profile?: string): Promise<void> {
+  const context = await createContext();
+  const pages = context.pages();
+  const index = parseInt(targetId, 10);
+
+  if (pages[index]) {
+    await pages[index].close();
+  }
 }
 
 // ============================================================================
 // 页面操作
 // ============================================================================
 
-export async function navigate(
-  targetId: string,
-  url: string,
-  profile?: string,
-): Promise<{ targetId: string; url: string }> {
-  return browserFetch(`/navigate${profileQuery(profile)}`, {
-    method: "POST",
-    body: { url, targetId },
-    timeoutMs: 20000,
-  });
+export async function navigate(targetId: string, url: string, _profile?: string): Promise<{ targetId: string; url: string }> {
+  const page = await getPageById(targetId);
+  await page.goto(url, { waitUntil: "load", timeout: 20000 });
+  return { targetId, url: page.url() };
 }
 
-export type ActRequest =
-  | { kind: "click"; ref: string; targetId?: string; doubleClick?: boolean; timeoutMs?: number }
-  | {
-      kind: "type";
-      ref: string;
-      text: string;
-      targetId?: string;
-      submit?: boolean;
-      slowly?: boolean;
-      timeoutMs?: number;
-    }
-  | { kind: "press"; key: string; targetId?: string; delayMs?: number }
-  | { kind: "hover"; ref: string; targetId?: string; timeoutMs?: number }
-  | { kind: "scrollIntoView"; ref: string; targetId?: string; timeoutMs?: number }
-  | {
-      kind: "fill";
-      fields: Array<{ ref: string; type: string; value?: string | number | boolean }>;
-      targetId?: string;
-      timeoutMs?: number;
-    }
-  | { kind: "select"; ref: string; values: string[]; targetId?: string; timeoutMs?: number }
-  | {
-      kind: "wait";
-      timeMs?: number;
-      text?: string;
-      textGone?: string;
-      selector?: string;
-      url?: string;
-      loadState?: "load" | "domcontentloaded" | "networkidle";
-      fn?: string;
-      targetId?: string;
-      timeoutMs?: number;
-    }
-  | { kind: "evaluate"; fn: string; ref?: string; targetId?: string; timeoutMs?: number }
-  | { kind: "close"; targetId?: string };
+export async function getPageById(targetId: string): Promise<Page> {
+  const context = await createContext();
+  const pages = context.pages();
+  const index = parseInt(targetId, 10);
 
-export async function act(
-  req: ActRequest,
-  profile?: string,
-): Promise<{ ok?: boolean; result?: unknown }> {
-  const timeoutMs = req.timeoutMs ?? 10000;
-  return browserFetch(`/act${profileQuery(profile)}`, {
-    method: "POST",
-    body: req,
-    timeoutMs,
-  });
+  if (pages[index]) {
+    return pages[index];
+  }
+
+  // 如果没有指定页面，返回当前活动页面
+  return getPage();
+}
+
+// ============================================================================
+// 页面快照
+// ============================================================================
+
+export interface SnapshotNode {
+  ref: string;
+  role: string;
+  name: string;
+  value?: string;
+}
+
+export interface SnapshotResult {
+  nodes?: SnapshotNode[];
+  content?: string;
+}
+
+export interface SnapshotOptions {
+  format?: "ai" | "aria";
+  selector?: string;
+  profile?: string;
+}
+
+export async function takeSnapshot(targetId: string, _profile?: string): Promise<SnapshotResult> {
+  return snapshot(targetId, { profile: _profile });
 }
 
 export async function snapshot(
   targetId: string,
-  opts?: { format?: "ai" | "aria"; selector?: string; profile?: string },
-): Promise<{
-  nodes?: Array<{ ref: string; role: string; name: string; value?: string }>;
-  content?: string;
-}> {
-  const params = new URLSearchParams();
-  params.set("format", opts?.format ?? "aria");
-  params.set("targetId", targetId);
-  if (opts?.selector) params.set("selector", opts.selector);
-  params.set("profile", opts?.profile ?? DEFAULT_PROFILE);
-  return browserFetch(`/snapshot?${params.toString()}`, { timeoutMs: 20000 });
+  opts?: SnapshotOptions,
+): Promise<SnapshotResult> {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const _format = opts?.format ?? "aria";
+  const page = await getPageById(targetId);
+
+  // 使用 Playwright 的 evaluate 获取 DOM 快照
+  const domSnapshot = await page.evaluate(() => {
+    function getSnapshot(el: Element | Document, depth: number = 0): any[] {
+      if (depth > 20) return []; // 限制深度
+
+      const nodes: any[] = [];
+      const children = Array.from(el.children);
+
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (!child) continue;
+
+        const role = child.getAttribute('role') || child.tagName.toLowerCase();
+        const text = child.textContent?.trim().slice(0, 100) || '';
+        const id = `ref_${depth}_${i}`;
+
+        nodes.push({
+          ref: id,
+          role,
+          name: text,
+          value: (child as HTMLInputElement).value,
+        });
+
+        // 递归处理子元素
+        const childNodes = getSnapshot(child, depth + 1);
+        nodes.push(...childNodes);
+      }
+
+      return nodes;
+    }
+
+    return getSnapshot(document.body);
+  });
+
+  return {
+    nodes: domSnapshot,
+    content: JSON.stringify(domSnapshot),
+  };
 }
 
 // ============================================================================
-// 高级封装：evaluate JS
+// 页面操作：点击、输入等
 // ============================================================================
 
-export async function evaluate(targetId: string, fn: string, profile?: string): Promise<unknown> {
-  const res = await act({ kind: "evaluate", fn, targetId }, profile);
-  return res.result;
+export async function act(
+  req: {
+    kind: "click";
+    targetId?: string;
+    ref?: string;
+    selector?: string;
+    doubleClick?: boolean;
+  } | {
+    kind: "type";
+    targetId?: string;
+    ref?: string;
+    selector?: string;
+    text: string;
+    submit?: boolean;
+  } | {
+    kind: "press";
+    targetId?: string;
+    key: string;
+  } | {
+    kind: "hover";
+    targetId?: string;
+    ref?: string;
+    selector?: string;
+  } | {
+    kind: "scrollIntoView";
+    targetId?: string;
+    ref?: string;
+    selector?: string;
+  } | {
+    kind: "fill";
+    targetId?: string;
+    fields: Array<{ ref?: string; selector?: string; type: string; value?: string | number | boolean }>;
+  } | {
+    kind: "wait";
+    targetId?: string;
+    timeMs?: number;
+    text?: string;
+    textGone?: string;
+    selector?: string;
+    url?: string;
+    loadState?: "load" | "domcontentloaded" | "networkidle";
+  } | {
+    kind: "evaluate";
+    targetId?: string;
+    fn: string;
+  } | {
+    kind: "close";
+    targetId?: string;
+  },
+  _profile?: string,
+): Promise<{ ok?: boolean; result?: unknown }> {
+  const page = req.targetId ? await getPageById(req.targetId) : await getPage();
+
+  switch (req.kind) {
+    case "click": {
+      const element = req.selector
+        ? await page.locator(req.selector).first()
+        : await findElementByRef(req.ref || "");
+      if (req.doubleClick) {
+        await element.dblclick();
+      } else {
+        await element.click();
+      }
+      return { ok: true };
+    }
+
+    case "type": {
+      const element = req.selector
+        ? await page.locator(req.selector).first()
+        : await findElementByRef(req.ref || "");
+      await element.fill(req.text);
+      if (req.submit) {
+        await element.press("Enter");
+      }
+      return { ok: true };
+    }
+
+    case "press": {
+      await page.keyboard.press(req.key);
+      return { ok: true };
+    }
+
+    case "hover": {
+      const element = req.selector
+        ? await page.locator(req.selector).first()
+        : await findElementByRef(req.ref || "");
+      await element.hover();
+      return { ok: true };
+    }
+
+    case "scrollIntoView": {
+      const element = req.selector
+        ? await page.locator(req.selector).first()
+        : await findElementByRef(req.ref || "");
+      await element.scrollIntoViewIfNeeded();
+      return { ok: true };
+    }
+
+    case "fill": {
+      for (const field of req.fields) {
+        const element = field.selector
+          ? await page.locator(field.selector).first()
+          : await findElementByRef(field.ref || "");
+        if (field.value !== undefined) {
+          await element.fill(String(field.value));
+        }
+      }
+      return { ok: true };
+    }
+
+    case "wait": {
+      if (req.timeMs) {
+        await page.waitForTimeout(req.timeMs);
+      } else if (req.selector) {
+        await page.waitForSelector(req.selector, { timeout: req.timeMs ? req.timeMs : 10000 });
+      } else if (req.text) {
+        await page.waitForSelector(`text=${req.text}`, { timeout: req.timeMs ? req.timeMs : 10000 });
+      } else if (req.url) {
+        await page.waitForURL(req.url, { timeout: req.timeMs ? req.timeMs : 10000 });
+      } else if (req.loadState) {
+        await page.waitForLoadState(req.loadState);
+      }
+      return { ok: true };
+    }
+
+    case "evaluate": {
+      const result = await page.evaluate(`(${req.fn})()`);
+      return { ok: true, result };
+    }
+
+    case "close": {
+      await page.close();
+      return { ok: true };
+    }
+
+    default:
+      return { ok: false };
+  }
+}
+
+// 辅助函数：根据 ref 查找元素（简化版，实际需要维护 ref 到元素的映射）
+async function findElementByRef(ref: string): Promise<any> {
+  const page = await getPage();
+
+  // Playwright 的 accessibility.snapshot 返回的节点需要通过 DOM 查询
+  // 这里简化处理，实际需要更复杂的映射逻辑
+  // 暂时返回 page.locator('body') 作为回退
+  return page.locator("body").first();
 }
 
 // ============================================================================
-// 高级封装：等待
+// 高级封装
 // ============================================================================
+
+export async function evaluate(targetId: string, fn: string, _profile?: string): Promise<unknown> {
+  const page = await getPageById(targetId);
+  return page.evaluate(`(${fn})()`);
+}
 
 export async function waitForSelector(
   targetId: string,
   selector: string,
   timeoutMs = 15000,
-  profile?: string,
+  _profile?: string,
 ): Promise<void> {
-  await act({ kind: "wait", selector, targetId, timeoutMs }, profile);
+  const page = await getPageById(targetId);
+  await page.waitForSelector(selector, { timeout: timeoutMs });
 }
 
 export async function waitForLoad(
   targetId: string,
   timeoutMs = 30000,
-  profile?: string,
+  _profile?: string,
 ): Promise<void> {
-  await act({ kind: "wait", loadState: "load", targetId, timeoutMs }, profile);
+  const page = await getPageById(targetId);
+  await page.waitForLoadState("load", { timeout: timeoutMs });
 }
 
 export async function sleep(ms: number): Promise<void> {
@@ -223,171 +541,156 @@ export async function sleep(ms: number): Promise<void> {
 // 人类行为模拟工具
 // ============================================================================
 
-/**
- * 生成随机延迟时间（毫秒）
- * @param min 最小值（默认 3000ms）
- * @param max 最大值（默认 8000ms）
- */
 export function randomDelay(min = 3000, max = 8000): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
-/**
- * 在小红书帖子详情页的正确滚动容器上派发 WheelEvent，触发评论懒加载。
- * 小红书的评论区在 .note-scroller 或 .interaction-container 内部滚动，
- * window.scrollBy 无法触发其 IntersectionObserver / scroll 事件。
- * 
- * @param deltaY 滚动像素量，正值向下
- */
 export async function smartScroll(
   targetId: string,
   deltaY?: number,
-  profile?: string,
+  _profile?: string,
 ): Promise<void> {
+  const page = await getPageById(targetId);
   const dy = deltaY ?? 600;
-  await evaluate(
-    targetId,
-    `() => {
-      const containers = ['.note-scroller', '.interaction-container', '#noteContainer'];
-      let scrolled = false;
-      for (const sel of containers) {
-        const el = document.querySelector(sel);
-        if (el && el.scrollHeight > el.clientHeight) {
-          el.dispatchEvent(new WheelEvent('wheel', {
-            deltaY: ${dy}, bubbles: true, cancelable: true
-          }));
-          el.scrollBy({ top: ${dy}, behavior: 'smooth' });
-          scrolled = true;
-          break;
-        }
+
+  await page.evaluate((y) => {
+    const containers = [".note-scroller", ".interaction-container", "#noteContainer"];
+    let scrolled = false;
+    for (const sel of containers) {
+      const el = document.querySelector(sel);
+      if (el && el.scrollHeight > el.clientHeight) {
+        el.dispatchEvent(new WheelEvent("wheel", {
+          deltaY: y,
+          bubbles: true,
+          cancelable: true,
+        }));
+        el.scrollBy({ top: y, behavior: "smooth" });
+        scrolled = true;
+        break;
       }
-      if (!scrolled) {
-        window.scrollBy(0, ${dy});
-      }
-    }`,
-    profile,
-  ).catch(() => {});
+    }
+    if (!scrolled) {
+      window.scrollBy(0, y);
+    }
+  }, dy);
 }
 
-/**
- * 模拟人类打开页面后的热身行为（滚动、停顿）
- */
 export async function humanWarmup(
   targetId: string,
-  profile?: string,
+  _profile?: string,
 ): Promise<void> {
   const scrollCount = Math.floor(Math.random() * 2) + 1;
   for (let i = 0; i < scrollCount; i++) {
     const dy = Math.floor(Math.random() * 300 + 100);
-    await smartScroll(targetId, dy, profile);
+    await smartScroll(targetId, dy);
     await sleep(randomDelay(500, 1500));
   }
 }
 
 // ============================================================================
-// 导航保护：防止 xiaohongshu SPA 自动跳转到非 creator 页面
-//
-// creator.xiaohongshu.com 页面有前端脚本会自动导航到
-// www.xiaohongshu.com/explore/... 上的笔记（通知/推荐），
-// 导致发布流程中途页面丢失。
-// 安装拦截器阻止所有非 creator 域名的 <a> 点击跳转。
+// 导航保护
 // ============================================================================
 
-export async function installNavigationGuard(targetId: string, profile?: string): Promise<void> {
-  await evaluate(
-    targetId,
-    `() => {
-      if (window.__oc_nav_guard) return;
-      window.__oc_nav_guard = true;
-      document.addEventListener('click', (e) => {
-        const a = e.target.closest ? e.target.closest('a') : null;
-        if (a && a.href && !a.href.includes('creator.xiaohongshu.com') && a.href !== '#' && !a.href.startsWith('javascript:')) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-      }, true);
-      const origOpen = window.open;
-      window.open = function(...args) {
-        const url = String(args[0] || '');
-        if (url && !url.includes('creator.xiaohongshu.com')) return null;
-        return origOpen.apply(this, args);
-      };
-    }`,
-    profile,
-  );
+export async function installNavigationGuard(targetId: string, _profile?: string): Promise<void> {
+  const page = await getPageById(targetId);
+
+  await page.evaluate(() => {
+    if ((window as any).__oc_nav_guard) return;
+    (window as any).__oc_nav_guard = true;
+
+    document.addEventListener("click", (e) => {
+      const target = e.target as Element;
+      const a = target.closest ? target.closest("a") : null;
+      if (
+        a &&
+        a.href &&
+        !a.href.includes("creator.xiaohongshu.com") &&
+        a.href !== "#" &&
+        !a.href.startsWith("javascript:")
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    const origOpen = window.open;
+    window.open = function (...args: any[]) {
+      const url = String(args[0] || "");
+      if (url && !url.includes("creator.xiaohongshu.com")) return null;
+      return origOpen.apply(this, args);
+    };
+  });
 }
 
 // ============================================================================
-// 高级封装：SPA 导航
-//
-// 策略：复用或新建 tab → 导航到 creator 发布页 → 安装导航保护
+// SPA 导航
 // ============================================================================
 
-export async function getOrCreateXhsTab(profile?: string): Promise<string> {
-  const tabs = await getTabs(profile);
-  const existing = tabs.find(
-    (t) => t.url.includes("xiaohongshu.com") && t.type !== "background_page" && t.type !== "service_worker",
-  );
+export async function getOrCreateXhsTab(_profile?: string): Promise<string> {
+  const tabs = await getTabs();
+  const existing = tabs.find((t) => t.url.includes("xiaohongshu.com"));
+
   if (existing) return existing.targetId;
 
-  const tab = await openTab(XHS_HOME, profile);
-  await waitForLoad(tab.targetId, 20000, profile);
+  const tab = await openTab(XHS_HOME);
+  await waitForLoad(tab.targetId, 20000);
   await sleep(500);
-  await installNavigationGuard(tab.targetId, profile);
+  await installNavigationGuard(tab.targetId);
   return tab.targetId;
 }
 
 export async function navigateWithWarmup(
   url: string,
-  profile?: string,
+  _profile?: string,
 ): Promise<{ targetId: string }> {
-  const tabs = await getTabs(profile);
-  const pageTabs = tabs.filter(
-    (t) => t.url.includes("xiaohongshu.com") && t.type !== "background_page" && t.type !== "service_worker",
-  );
+  const tabs = await getTabs();
+  const pageTabs = tabs.filter((t) => t.url.includes("xiaohongshu.com"));
 
-  // 清理孤儿 about:blank tab，防止长期运行后内存泄漏
-  const blankTabs = tabs.filter((t) => t.url === "about:blank" && t.type === "page");
+  // 清理空白标签页
+  const blankTabs = tabs.filter((t) => t.url === "about:blank");
   for (const bt of blankTabs) {
-    await closeTab(bt.targetId, profile).catch(() => null);
+    await closeTab(bt.targetId).catch(() => null);
   }
 
   let targetId: string;
 
   if (pageTabs.length > 0) {
     targetId = pageTabs[0]!.targetId;
+    // 关闭其他标签页
     for (let i = 1; i < pageTabs.length; i++) {
-      await closeTab(pageTabs[i]!.targetId, profile).catch(() => null);
+      await closeTab(pageTabs[i]!.targetId).catch(() => null);
     }
   } else {
-    const tab = await openTab("about:blank", profile);
+    const tab = await openTab("about:blank");
     targetId = tab.targetId;
   }
 
-  await navigate(targetId, url, profile).catch(() => null);
+  await navigate(targetId, url).catch(() => null);
   await sleep(randomDelay(2000, 4000));
 
-  const currentUrl = (await evaluate(targetId, "() => window.location.href", profile).catch(() => "")) as string;
+  // 验证导航是否成功
+  const currentUrl = await evaluate(targetId, "() => window.location.href").catch(() => "");
   const urlHost = new URL(url).hostname;
-  if (!currentUrl?.includes(urlHost)) {
-    await navigate(targetId, url, profile).catch(() => null);
+
+  if (!String(currentUrl).includes(urlHost)) {
+    await navigate(targetId, url).catch(() => null);
     await sleep(randomDelay(2000, 4000));
   }
 
-  await humanWarmup(targetId, profile).catch(() => {});
-  await installNavigationGuard(targetId, profile);
+  await humanWarmup(targetId).catch(() => {});
+  await installNavigationGuard(targetId);
 
   return { targetId };
 }
 
 // ============================================================================
-// 高级封装：提取 window.__INITIAL_STATE__
+// 提取 window.__INITIAL_STATE__
 // ============================================================================
 
 export async function extractInitialState(
   targetId: string,
   path: string,
-  profile?: string,
+  _profile?: string,
 ): Promise<unknown> {
   const fn = `() => {
     try {
@@ -418,8 +721,9 @@ export async function extractInitialState(
     }
   }`;
 
-  const result = await evaluate(targetId, fn, profile);
+  const result = await evaluate(targetId, fn);
   if (typeof result !== "string" || !result) return null;
+
   try {
     return JSON.parse(result);
   } catch {
@@ -427,15 +731,11 @@ export async function extractInitialState(
   }
 }
 
-// ============================================================================
-// 高级封装：等待 __INITIAL_STATE__ 中某个路径有值
-// ============================================================================
-
 export async function waitForInitialState(
   targetId: string,
   path: string,
   timeoutMs = 10000,
-  profile?: string,
+  _profile?: string,
 ): Promise<unknown> {
   const fn = `() => {
     try {
@@ -460,20 +760,30 @@ export async function waitForInitialState(
     }
   }`;
 
-  await act({ kind: "wait", fn, targetId, timeoutMs }, profile);
-  return extractInitialState(targetId, path, profile);
+  const page = await getPageById(targetId);
+  const startTime = Date.now();
+
+  while (Date.now() - startTime < timeoutMs) {
+    const hasValue = await page.evaluate(`(${fn})()`);
+    if (hasValue) {
+      return extractInitialState(targetId, path);
+    }
+    await sleep(500);
+  }
+
+  return null;
 }
 
 // ============================================================================
-// 高级封装：在 ARIA 快照中查找元素 ref
+// 元素查找
 // ============================================================================
 
 export async function findRef(
   targetId: string,
-  matcher: (node: { ref: string; role: string; name: string; value?: string }) => boolean,
-  profile?: string,
+  matcher: (node: SnapshotNode) => boolean,
+  _profile?: string,
 ): Promise<string | null> {
-  const snap = await snapshot(targetId, { format: "aria", profile });
+  const snap = await takeSnapshot(targetId);
   if (!snap.nodes) return null;
   const node = snap.nodes.find(matcher);
   return node?.ref ?? null;
@@ -483,39 +793,33 @@ export async function findRefByText(
   targetId: string,
   text: string,
   role?: string,
-  profile?: string,
+  _profile?: string,
 ): Promise<string | null> {
   return findRef(
     targetId,
     (n) => n.name.includes(text) && (role ? n.role === role : true),
-    profile,
   );
 }
 
 // ============================================================================
-// 高级封装：文件选择器（用于上传图片/视频）
+// 文件选择器
 // ============================================================================
 
 export async function armFileChooser(
   targetId: string,
   files: string[],
-  opts?: { ref?: string; element?: string; inputRef?: string; profile?: string },
+  _profile?: string,
 ): Promise<void> {
-  await browserFetch(`/hooks/file-chooser${profileQuery(opts?.profile)}`, {
-    method: "POST",
-    body: {
-      targetId,
-      paths: files,
-      ref: opts?.ref,
-      inputRef: opts?.inputRef,
-      element: opts?.element,
-    },
-    timeoutMs: 20000,
-  });
+  const page = await getPageById(targetId);
+
+  for (const file of files) {
+    const input = await page.locator('input[type="file"]').first();
+    await input.setInputFiles(file);
+  }
 }
 
 // ============================================================================
-// 高级封装：等待并获取网络响应体
+// 网络响应拦截
 // ============================================================================
 
 export interface ResponseBodyResult {
@@ -528,26 +832,44 @@ export async function waitForResponseBody(
   targetId: string,
   urlPattern: string,
   timeoutMs = 15000,
-  profile?: string,
+  _profile?: string,
 ): Promise<ResponseBodyResult> {
-  const res = await browserFetch<{
-    ok: boolean;
-    targetId: string;
-    response: { url: string; status?: number; body: string };
-  }>(`/response/body${profileQuery(profile)}`, {
-    method: "POST",
-    body: { targetId, url: urlPattern, timeoutMs },
-    timeoutMs: timeoutMs + 5000,
+  const page = await getPageById(targetId);
+
+  let resolveFn: (result: ResponseBodyResult) => void;
+  const promise = new Promise<ResponseBodyResult>((resolve) => {
+    resolveFn = resolve;
   });
-  return {
-    url: res.response.url,
-    status: res.response.status,
-    body: res.response.body,
+
+  const handler = (response: any) => {
+    const url = response.url();
+    if (url.includes(urlPattern)) {
+      response.text().then((body: string) => {
+        resolveFn!({
+          url: response.url(),
+          status: response.status(),
+          body,
+        });
+      });
+    }
   };
+
+  page.on("response", handler);
+
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Timeout")), timeoutMs),
+      ),
+    ]);
+  } finally {
+    page.off("response", handler);
+  }
 }
 
 // ============================================================================
-// 错误检测 & Tab 健康检查
+// 错误检测
 // ============================================================================
 
 export function isTabLostError(err: unknown): boolean {
@@ -561,12 +883,11 @@ export function isTabLostError(err: unknown): boolean {
   );
 }
 
-export async function isTabAlive(targetId: string, profile?: string): Promise<boolean> {
+export async function isTabAlive(targetId: string, _profile?: string): Promise<boolean> {
   try {
-    const tabs = await getTabs(profile);
-    return tabs.some((t) => t.targetId === targetId);
+    const page = await getPageById(targetId);
+    return !page.isClosed();
   } catch {
     return false;
   }
 }
-

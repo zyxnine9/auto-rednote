@@ -1,14 +1,29 @@
 {
-  "name": "@openclaw/auto-rednote",
-  "version": "2026.2.22",
-  "description": "小红书自动化运营插件 - 完整网页端操作能力",
+  "name": "auto-rednote",
+  "version": "2026.3.4",
+  "description": "小红书自动化 MCP Server + CLI 工具 - 使用 Playwright 控制浏览器",
   "type": "module",
-  "dependencies": {
-    "@sinclair/typebox": "0.34.47"
+  "main": "./src/index.ts",
+  "bin": {
+    "auto-rednote": "./bin/cli.js"
   },
-  "openclaw": {
-    "extensions": [
-      "./index.ts"
-    ]
+  "scripts": {
+    "dev": "tsx src/cli/index.ts",
+    "cli": "tsx src/cli/index.ts",
+    "mcp": "tsx src/mcp/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@sinclair/typebox": "0.34.47",
+    "commander": "^11.1.0",
+    "dotenv": "^16.4.0",
+    "playwright": "^1.42.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.2",
+    "@types/node": "^20.11.0",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.0"
   }
 }
