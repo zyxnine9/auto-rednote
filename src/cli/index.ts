@@ -441,19 +441,17 @@ function createProgram() {
       console.log(`  存储状态文件: ${getDefaultStatePath()}`);
     });
 
-  // MCP 模式
+  // HTTP REST API 模式
   program
-    .command("mcp")
-    .description("启动 MCP Server")
-    .option("--port <number>", "HTTP 端口", "3000")
-    .option("--stdio", "使用 stdio 模式")
+    .command("serve")
+    .description("启动 HTTP REST API 服务器")
+    .option("--port <number>", "HTTP 端口", "8080")
     .action(async (opts) => {
       try {
-        const { createMcpServer } = await import("../mcp/index.js");
-        await createMcpServer({
-          port: opts.port ? parseInt(opts.port) : undefined,
-          stdio: opts.stdio,
-        });
+        const port = parseInt(opts.port) || 8080;
+
+        const { createHttpServer } = await import("./http-server.js");
+        await createHttpServer(port);
       } catch (error) {
         console.error("Error:", error);
         process.exit(1);

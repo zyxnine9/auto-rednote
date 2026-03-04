@@ -1,7 +1,7 @@
 {
   "name": "auto-rednote",
   "version": "2026.3.4",
-  "description": "小红书自动化 MCP Server + CLI 工具 - 使用 Playwright 控制浏览器",
+  "description": "小红书自动化 CLI + REST API 工具 - 使用 Playwright 控制浏览器",
   "type": "module",
   "main": "./src/index.ts",
   "bin": {
@@ -9,8 +9,7 @@
   },
   "scripts": {
     "dev": "tsx src/cli/index.ts",
-    "cli": "tsx src/cli/index.ts",
-    "mcp": "tsx src/mcp/index.ts"
+    "cli": "tsx src/cli/index.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
