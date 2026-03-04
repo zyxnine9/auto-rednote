@@ -18,6 +18,7 @@ import {
   collectFeed,
   checkLoginStatus,
   getLoginQrcode,
+  logout,
   publishNote,
   getNotificationsPending,
   markNotification,
@@ -71,6 +72,19 @@ function createProgram() {
     .action(async () => {
       try {
         const result = await getLoginQrcode();
+        console.log(JSON.stringify(result, null, 2));
+      } catch (error) {
+        console.error("Error:", error);
+        process.exit(1);
+      }
+    });
+
+  program
+    .command("logout")
+    .description("退出登录")
+    .action(async () => {
+      try {
+        const result = await logout();
         console.log(JSON.stringify(result, null, 2));
       } catch (error) {
         console.error("Error:", error);

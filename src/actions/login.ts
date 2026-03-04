@@ -186,7 +186,8 @@ async function waitForLogin(
           const u = userInfo?._value ?? userInfo?.value ?? userInfo;
           return !!(u?.userId || u?.user_id);
         } catch { return null; }
-      }`
+      }`,
+      profile
     );
 
     if (stateCheck === true) {
@@ -200,8 +201,145 @@ async function waitForLogin(
 }
 
 // ============================================================================
+// 退出登录
+// ============================================================================
+
+export async function logout(profile?: string): Promise<{
+  success: boolean;
+  message: string;
+}> {
+  const { targetId } = await navigateWithWarmup(XHS_HOME, profile);
+  await sleep(1500);
+
+  // 检查是否已登录
+  const loginCheck = await checkLoginStatus(profile);
+  if (!loginCheck.loggedIn) {
+    return {
+      success: false,
+      message: "未登录，无需退出",
+    };
+  }
+
+  // 尝试点击用户头像/菜单打开下拉菜单
+  const userMenuOpened = await openUserMenu(targetId, profile);
+
+  if (!userMenuOpened) {
+    return {
+      success: false,
+      message: "无法打开用户菜单，请手动退出登录",
+    };
+  }
+
+  await sleep(500);
+
+  // 查找并点击退出登录按钮
+  const logoutBtnRef = await findLogoutButton(targetId, profile);
+  if (!logoutBtnRef) {
+    return {
+      success: false,
+      message: "未找到退出登录按钮",
+    };
+  }
+
+  await act({ kind: "click", ref: logoutBtnRef, targetId }, profile);
+  await sleep(1000);
+
+  // 确认退出（如果有确认弹窗）
+  const confirmLogout = await findConfirmLogoutButton(targetId, profile);
+  if (confirmLogout) {
+    await act({ kind: "click", ref: confirmLogout, targetId }, profile);
+    await sleep(1500);
+  }
+
+  // 验证是否退出成功
+  const finalCheck = await checkLoginStatus(profile);
+  if (!finalCheck.loggedIn) {
+    return {
+      success: true,
+      message: "退出登录成功",
+    };
+  }
+
+  return {
+    success: false,
+    message: "退出登录失败",
+  };
+}
+
+// ============================================================================
 // 内部辅助
 // ============================================================================
+
+async function openUserMenu(targetId: string, profile?: string): Promise<boolean> {
+  // 尝试点击用户头像
+  const snap = await snapshot(targetId, { format: "aria", profile });
+  if (!snap.nodes) return false;
+
+  // 查找用户头像或用户名/个人主页链接
+  const userNode = snap.nodes.find(
+    (n) =>
+      (n.role === "button" || n.role === "link") &&
+      (n.name.includes("个人主页") ||
+        n.name.includes("我的主页") ||
+        n.name.includes("头像") ||
+        n.name.includes("用户"))
+  );
+
+  if (userNode) {
+    await act({ kind: "click", ref: userNode.ref, targetId }, profile);
+    await sleep(800);
+    return true;
+  }
+
+  // 尝试直接点击页面上的头像元素
+  const hasAvatar = await evaluate(
+    targetId,
+    `() => {
+      const avatar = document.querySelector('.user-info, .user-avatar, [class*="avatar"], [class*="user-info"]');
+      if (avatar) {
+        avatar.click();
+        return true;
+      }
+      return false;
+    }`,
+    profile,
+  );
+
+  return hasAvatar === true;
+}
+
+async function findLogoutButton(targetId: string, profile?: string): Promise<string | null> {
+  const snap = await snapshot(targetId, { format: "aria", profile });
+  if (!snap.nodes) return null;
+
+  // 查找退出登录按钮
+  const logoutNode = snap.nodes.find(
+    (n) =>
+      (n.role === "button" || n.role === "menuitem") &&
+      (n.name.includes("退出登录") ||
+        n.name.includes("退出") ||
+        n.name.includes("sign out") ||
+        n.name.includes("logout"))
+  );
+
+  return logoutNode?.ref ?? null;
+}
+
+async function findConfirmLogoutButton(targetId: string, profile?: string): Promise<string | null> {
+  const snap = await snapshot(targetId, { format: "aria", profile });
+  if (!snap.nodes) return null;
+
+  // 查找确认退出按钮
+  const confirmNode = snap.nodes.find(
+    (n) =>
+      n.role === "button" &&
+      (n.name.includes("确认") ||
+        n.name.includes("确定") ||
+        n.name.includes("退出"))
+  );
+
+  return confirmNode?.ref ?? null;
+}
 
 async function findLoginButton(targetId: string, profile?: string): Promise<string | null> {
   const snap = await snapshot(targetId, { format: "aria", profile });

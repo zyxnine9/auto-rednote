@@ -21,7 +21,7 @@ import {
   followUser,
 } from "./actions/feeds.js";
 import { postComment, replyComment, likeFeed, collectFeed } from "./actions/interact.js";
-import { checkLoginStatus, getLoginQrcode } from "./actions/login.js";
+import { checkLoginStatus, getLoginQrcode, logout } from "./actions/login.js";
 import {
   getNotificationsPending,
   markNotification,
@@ -69,6 +69,7 @@ export {
   collectFeed,
   checkLoginStatus,
   getLoginQrcode,
+  logout,
   getNotificationsPending,
   markNotification,
   getNotificationsStats,
