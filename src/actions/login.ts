@@ -5,9 +5,89 @@
  */
 
 import { navigateWithWarmup, evaluate, waitForLoad, sleep, act, snapshot } from "../browser.js";
+import * as http from "http";
 
 const XHS_EXPLORE = "https://www.xiaohongshu.com/explore";
 const XHS_HOME = "https://www.xiaohongshu.com";
+
+const QRCODE_SERVER_PORT = 1234;
+
+// ============================================================================
+// 简单的二维码展示 HTTP 服务器
+// ============================================================================
+
+let qrcodeServer: http.Server | null = null;
+let currentQrcodeBase64: string = "";
+
+function startQrcodeServer(): void {
+  if (qrcodeServer) return;
+
+  const htmlTemplate = (base64Image: string) => `
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>小红书登录二维码</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #ff2d55 0%, #ff6b6b 100%);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    .container {
+      background: white;
+      border-radius: 24px;
+      padding: 40px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+      text-align: center;
+    }
+    h1 { color: #333; margin-bottom: 8px; font-size: 24px; }
+    p { color: #666; margin-bottom: 24px; }
+    img { max-width: 300px; border-radius: 12px; }
+    .tip { margin-top: 20px; color: #999; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>小红书登录二维码</h1>
+    <p>请使用小红书 App 扫描二维码登录</p>
+    <img src="${base64Image}" alt="QR Code" />
+    <p class="tip">扫码后请稍候，页面会自动刷新</p>
+  </div>
+  <script>
+    // 每5秒刷新一次页面，检查是否已登录
+    setTimeout(() => location.reload(), 5000);
+  </script>
+</body>
+</html>`;
+
+  qrcodeServer = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    const html = htmlTemplate(currentQrcodeBase64 ? `data:image/png;base64,${currentQrcodeBase64}` : "");
+    res.end(html);
+  });
+
+  qrcodeServer.listen(QRCODE_SERVER_PORT, () => {
+    console.log(`\n🌐 二维码页面已打开: http://localhost:${QRCODE_SERVER_PORT}\n`);
+  });
+}
+
+function stopQrcodeServer(): void {
+  if (qrcodeServer) {
+    qrcodeServer.close();
+    qrcodeServer = null;
+  }
+}
+
+function setQrcodeImage(base64Data: string): void {
+  currentQrcodeBase64 = base64Data;
+}
 
 // ============================================================================
 // 检查登录状态
@@ -129,7 +209,12 @@ export async function getLoginQrcode(profile?: string): Promise<{
   );
 
   if (typeof qrcodeSrc === "string" && qrcodeSrc) {
-    // 先返回二维码结果
+    // 解析 base64 图片并启动 HTTP 服务器
+    const base64Data = qrcodeSrc.includes(",") ? qrcodeSrc.split(",")[1] : qrcodeSrc;
+    setQrcodeImage(base64Data);
+    startQrcodeServer();
+
+    // 返回二维码结果
     const qrcodeResult = {
       qrcodeUrl: qrcodeSrc,
       alreadyLoggedIn: false,
@@ -141,6 +226,9 @@ export async function getLoginQrcode(profile?: string): Promise<{
     console.log("等待扫码登录...(60秒超时)");
 
     const loggedIn = await waitForLogin(targetId, profile, 60000);
+
+    // 关闭 HTTP 服务器
+    stopQrcodeServer();
 
     if (loggedIn) {
       return {
