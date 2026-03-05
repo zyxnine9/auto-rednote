@@ -24,6 +24,7 @@ import {
   markNotification,
   getNotificationsStats,
 } from "../index.js";
+import { closeBrowser } from "../browser.js";
 
 // ============================================================================
 // 工具函数

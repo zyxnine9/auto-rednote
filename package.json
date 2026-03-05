@@ -9,7 +9,19 @@
   },
   "scripts": {
     "dev": "tsx src/cli/index.ts",
-    "cli": "tsx src/cli/index.ts"
+    "cli": "tsx src/cli/index.ts",
+    "build": "tsc",
+    "pkg": "pkg . --targets node18-darwin-arm64,node18-linux-arm64,node18-win-x64 --output auto-rednote",
+    "pkg:mac": "pkg . --targets node18-darwin-arm64 --output auto-rednote-mac",
+    "pkg:linux": "pkg . --targets node18-linux-x64 --output auto-rednote-linux",
+    "pkg:win": "pkg . --targets node18-win-x64 --output auto-rednote.exe"
+  },
+  "pkg": {
+    "assets": [
+      "node_modules/**/*",
+      "package.json"
+    ],
+    "outputPath": "releases"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
@@ -24,6 +36,7 @@
   "devDependencies": {
     "@playwright/test": "^1.58.2",
     "@types/node": "^20.11.0",
+    "pkg": "^5.8.1",
     "tsx": "^4.7.0",
     "typescript": "^5.3.0"
   }
