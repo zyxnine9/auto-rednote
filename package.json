@@ -5,7 +5,7 @@
   "type": "module",
   "main": "./src/index.ts",
   "bin": {
-    "auto-rednote": "./bin/cli.js"
+    "auto-rednote": "tsx ./bin/cli.js"
   },
   "scripts": {
     "dev": "tsx src/cli/index.ts",
