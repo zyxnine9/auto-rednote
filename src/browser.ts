@@ -199,11 +199,18 @@ export async function clearStorage(): Promise<void> {
     _context = null;
   }
 
+  if (_persistentContext) {
+    await _persistentContext.close().catch(() => {});
+    _persistentContext = null;
+  }
+
+  if (_browser) {
+    await _browser.close().catch(() => {});
+    _browser = null;
+  }
+
   // 删除存储目录
   await fs.rm(path.join(process.cwd(), ".auto-rednote"), { force: true, recursive: true }).catch(() => {});
-
-  // 重新创建 context
-  await createContext();
 }
 
 /**
