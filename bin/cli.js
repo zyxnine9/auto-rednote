@@ -27,11 +27,12 @@ try {
 } catch {
   // 使用 tsx 运行源码
   runPath = srcCliPath;
-  // 检查 tsx 是否安装
+  // 检查 tsx 是否安装在项目的 node_modules 中
+  const tsxPath = path.join(projectRoot, "node_modules", "tsx");
   try {
-    require.resolve("tsx");
+    require("fs").accessSync(tsxPath);
   } catch {
-    console.error("错误: 请先安装依赖运行 npm install");
+    console.error("错误: 请先在项目目录安装依赖运行 npm install");
     console.error("或运行: npx tsx src/cli/index.ts <command>");
     process.exit(1);
   }
@@ -39,9 +40,10 @@ try {
 
 // 使用 tsx 运行
 if (runPath.endsWith(".ts")) {
-  const tsx = require.resolve("tsx");
-  const child = spawn(process.execPath, [tsx, runPath, ...process.argv.slice(2)], {
+  const tsxPath = path.join(projectRoot, "node_modules", "tsx", "bin", "tsx");
+  const child = spawn(process.execPath, [tsxPath, runPath, ...process.argv.slice(2)], {
     stdio: "inherit",
+    cwd: projectRoot,
     env: { ...process.env },
   });
   child.on("exit", (code) => {
