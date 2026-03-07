@@ -1,12 +1,11 @@
 /**
  * config.ts - 配置文件加载
  *
- * 支持从 ~/.auto-rednote/config.json 加载配置
+ * 支持从 ./.auto-rednote/config.json 加载配置
  */
 
 import * as fs from "fs/promises";
 import * as path from "path";
-import { homedir } from "os";
 
 export interface BrowserConfig {
   userDataDir?: string;
@@ -18,7 +17,7 @@ export interface Config {
   browser?: BrowserConfig;
 }
 
-const DEFAULT_CONFIG_PATH = path.join(homedir(), ".auto-rednote", "config.json");
+const DEFAULT_CONFIG_PATH = path.join(process.cwd(), ".auto-rednote", "config.json");
 
 let _config: Config | null = null;
 

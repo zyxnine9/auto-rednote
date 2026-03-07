@@ -4,7 +4,7 @@
  * 检查策略：访问 /explore 页面，检查用户导航元素是否存在
  */
 
-import { navigateWithWarmup, evaluate, waitForLoad, sleep, act, snapshot } from "../browser.js";
+import { navigateWithWarmup, evaluate, waitForLoad, sleep, act, snapshot, clearStorage } from "../browser.js";
 import * as http from "http";
 
 const XHS_EXPLORE = "https://www.xiaohongshu.com/explore";
@@ -292,65 +292,16 @@ async function waitForLogin(
 // 退出登录
 // ============================================================================
 
-export async function logout(profile?: string): Promise<{
+export async function logout(_profile?: string): Promise<{
   success: boolean;
   message: string;
 }> {
-  const { targetId } = await navigateWithWarmup(XHS_HOME, profile);
-  await sleep(1500);
-
-  // 检查是否已登录
-  const loginCheck = await checkLoginStatus(profile);
-  if (!loginCheck.loggedIn) {
-    return {
-      success: false,
-      message: "未登录，无需退出",
-    };
-  }
-
-  // 尝试点击用户头像/菜单打开下拉菜单
-  const userMenuOpened = await openUserMenu(targetId, profile);
-
-  if (!userMenuOpened) {
-    return {
-      success: false,
-      message: "无法打开用户菜单，请手动退出登录",
-    };
-  }
-
-  await sleep(500);
-
-  // 查找并点击退出登录按钮
-  const logoutBtnRef = await findLogoutButton(targetId, profile);
-  if (!logoutBtnRef) {
-    return {
-      success: false,
-      message: "未找到退出登录按钮",
-    };
-  }
-
-  await act({ kind: "click", ref: logoutBtnRef, targetId }, profile);
-  await sleep(1000);
-
-  // 确认退出（如果有确认弹窗）
-  const confirmLogout = await findConfirmLogoutButton(targetId, profile);
-  if (confirmLogout) {
-    await act({ kind: "click", ref: confirmLogout, targetId }, profile);
-    await sleep(1500);
-  }
-
-  // 验证是否退出成功
-  const finalCheck = await checkLoginStatus(profile);
-  if (!finalCheck.loggedIn) {
-    return {
-      success: true,
-      message: "退出登录成功",
-    };
-  }
+  // 直接清除 cookies 和存储数据
+  await clearStorage();
 
   return {
-    success: false,
-    message: "退出登录失败",
+    success: true,
+    message: "已清除登录状态",
   };
 }
 

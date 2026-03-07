@@ -9,12 +9,11 @@
  */
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { NotificationRecord, NotificationStatus, XhsNotification } from "./types.js";
 
-const DEFAULT_DB_PATH = path.join(os.homedir(), ".auto-rednote", "state.db");
+const DEFAULT_DB_PATH = path.join(process.cwd(), ".auto-rednote", "state.db");
 
 let _db: DatabaseSync | null = null;
 

@@ -8,7 +8,6 @@
 import { chromium, type Browser, type Page, type BrowserContext, type BrowserContext as PersistentContext } from "playwright";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { homedir } from "os";
 import { getBrowserConfig, getUserDataDir, isHeadless } from "./config.js";
 
 const XHS_HOME = "https://www.xiaohongshu.com";
@@ -17,9 +16,9 @@ const XHS_HOME = "https://www.xiaohongshu.com";
 // 默认路径
 // ============================================================================
 
-const DEFAULT_DATA_DIR = path.join(homedir(), ".auto-rednote", "browser-data");
-const DEFAULT_COOKIES_PATH = path.join(homedir(), ".auto-rednote", "cookies.json");
-const DEFAULT_STATE_PATH = path.join(homedir(), ".auto-rednote", "storage-state.json");
+const DEFAULT_DATA_DIR = path.join(process.cwd(), ".auto-rednote", "browser-data");
+const DEFAULT_COOKIES_PATH = path.join(process.cwd(), ".auto-rednote", "cookies.json");
+const DEFAULT_STATE_PATH = path.join(process.cwd(), ".auto-rednote", "storage-state.json");
 
 export function getDefaultDataDir(): string {
   return DEFAULT_DATA_DIR;
@@ -63,9 +62,9 @@ export async function createBrowser(options?: BrowserOptions): Promise<Browser> 
   }
 
   // 合并配置：从 config.json 和 options 中获取配置
-  // options 优先级最高
+  // options 优先级最高，默认使用当前目录下的 browser-data
   const config = await getBrowserConfig();
-  const userDataDir = options?.userDataDir ?? config.userDataDir;
+  const userDataDir = options?.userDataDir ?? config.userDataDir ?? DEFAULT_DATA_DIR;
   const headless = options?.headless ?? config.headless ?? (await isHeadless());
 
   const launchOptions: any = {
@@ -73,39 +72,24 @@ export async function createBrowser(options?: BrowserOptions): Promise<Browser> 
     args: ["--disable-blink-features=AutomationControlled"],
   };
 
-  // 如果指定了 userDataDir，使用 launchPersistentContext
-  // 这样可以保持 cookies、localStorage、sessionStorage 等状态
-  if (userDataDir) {
-    _persistentContext = await chromium.launchPersistentContext(userDataDir, launchOptions);
-    // 从持久化上下文获取关联的浏览器
-    _browser = _persistentContext.browser();
-  } else {
-    _browser = await chromium.launch(launchOptions);
-  }
+  // 使用 launchPersistentContext 持久化保存 cookies、localStorage、sessionStorage
+  _persistentContext = await chromium.launchPersistentContext(userDataDir, launchOptions);
+  _browser = _persistentContext.browser();
 
   return _browser;
 }
 
 export async function createContext(options?: BrowserOptions): Promise<BrowserContext> {
   const config = await getBrowserConfig();
-  const userDataDir = options?.userDataDir ?? config.userDataDir;
+  const userDataDir = options?.userDataDir ?? config.userDataDir ?? DEFAULT_DATA_DIR;
 
-  // 如果使用持久化上下文，直接返回
-  if (userDataDir && _persistentContext) {
+  // 使用持久化上下文
+  if (_persistentContext) {
     return _persistentContext;
   }
 
-  // 如果已经有上下文，直接返回
-  if (_context) {
-    return _context;
-  }
-
   const browser = await createBrowser(options);
-  _context = await browser.newContext({
-    viewport: options?.viewport ?? DEFAULT_VIEWPORT,
-  });
-
-  return _context;
+  return browser.contexts()[0];
 }
 
 export async function getPage(): Promise<Page> {
@@ -198,6 +182,28 @@ export async function importStorageState(customPath?: string): Promise<void> {
     viewport: DEFAULT_VIEWPORT,
     storageState: statePath,
   });
+}
+
+/**
+ * 清除所有存储状态（cookies + localStorage + sessionStorage）
+ */
+export async function clearStorage(): Promise<void> {
+  // 关闭现有 context 和 page
+  if (_page) {
+    await _page.close().catch(() => {});
+    _page = null;
+  }
+
+  if (_context) {
+    await _context.close().catch(() => {});
+    _context = null;
+  }
+
+  // 删除存储目录
+  await fs.rm(path.join(process.cwd(), ".auto-rednote"), { force: true, recursive: true }).catch(() => {});
+
+  // 重新创建 context
+  await createContext();
 }
 
 /**
